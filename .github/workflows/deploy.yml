@@ -1,0 +1,30 @@
+name: Deploy
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# Two quick pushes deploy one after the other, never at the same time.
+concurrency: deploy
+
+jobs:
+  deploy:
+    # The runner lives on the server itself (oracle-cloud-main, user ubuntu) and deploys into
+    # the existing checkout there, exactly like the manual routine. Push-only on purpose: a
+    # pull_request trigger would let forks run code on the server.
+    runs-on: [self-hosted, videohome]
+    env:
+      DOTNET_ROOT: /usr/share/dotnet
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Pull, publish, restart
+        run: |
+          set -euo pipefail
+          export PATH="$DOTNET_ROOT:$PATH"
+          cd ~/VideoHome
+          git pull --ff-only
+          # Build before stopping: if it fails, the old version keeps running.
+          dotnet publish -c Release -o bin/publish
+          sudo systemctl restart videohome
+          sleep 5
+          systemctl is-active videohome
