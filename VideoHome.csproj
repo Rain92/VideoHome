@@ -15,13 +15,10 @@
     <PackageReference Include="Blazored.Video" Version="1.0.1" />
     <PackageReference Include="MudBlazor" Version="9.7.0" />
     <PackageReference Include="SoloX.BlazorLayout" Version="1.0.0-alpha.9" />
-    <PackageReference Include="YoutubeExplode" Version="6.6.0" />
-    <!-- YoutubeExplode pulls in AngleSharp 1.4.0, which carries GHSA-pgww-w46g-26qg
-         (fixed in 1.5.0). Referenced directly only to lift that transitive version.
-         Do not bump blindly: 1.7.0 builds fine but breaks YoutubeExplode's page parsing
-         at runtime, so /youtube/{id} starts returning 500. Re-run the youtube check
-         after any change here. -->
-    <PackageReference Include="AngleSharp" Version="1.5.0" />
+    <!-- 6.6.0 stopped resolving most videos (VideoUnavailableException) by Dec 2026.
+         6.6.4 no longer depends on AngleSharp, so the old direct pin that lifted its
+         vulnerable transitive version is gone. Re-run the youtube check after any change. -->
+    <PackageReference Include="YoutubeExplode" Version="6.6.4" />
   </ItemGroup>
 
   <ItemGroup>
