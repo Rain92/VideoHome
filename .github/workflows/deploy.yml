@@ -23,8 +23,14 @@ jobs:
           export PATH="$DOTNET_ROOT:$PATH"
           cd ~/VideoHome
           git pull --ff-only
-          # Build before stopping: if it fails, the old version keeps running.
+          # Stop first: the app keeps its data files (videostate.json, watchhistory.json, ...)
+          # inside bin/publish, so publish has to write in place, and the running apphost
+          # cannot be overwritten. The trap starts the service again even if the build fails;
+          # a compile error stops before anything is copied, so the old version comes back.
+          sudo systemctl stop videohome
+          trap 'sudo systemctl start videohome' EXIT
           dotnet publish -c Release -o bin/publish
-          sudo systemctl restart videohome
+          sudo systemctl start videohome
+          trap - EXIT
           sleep 5
           systemctl is-active videohome
