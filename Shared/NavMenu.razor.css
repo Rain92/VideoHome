@@ -82,7 +82,8 @@
     margin-left: auto;
 }
 
-.nav-item {
+/* ::deep: the links are rendered by NavLink and do not carry this file's scope. */
+.top-nav-links ::deep .nav-item {
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
@@ -93,11 +94,11 @@
     font-size: 0.9375rem;
     transition: background 120ms ease, color 120ms ease;
 }
-.nav-item:hover {
+.top-nav-links ::deep .nav-item:hover {
     background: var(--bg-3);
     color: var(--ink-1);
 }
-.nav-item.active {
+.top-nav-links ::deep .nav-item.active {
     color: var(--accent);
     background: var(--accent-soft);
 }
@@ -139,7 +140,7 @@
     }
     .top-nav-links.is-collapsed { display: none; }
 
-    .nav-item { padding: 0.6rem 0.75rem; }
+    .top-nav-links ::deep .nav-item { padding: 0.6rem 0.75rem; }
 
     .top-nav-greeting {
         margin-left: 0;
