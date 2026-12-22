@@ -32,9 +32,35 @@ public class VideoStateDto
     public long BasedOnVersion { get; set; }
     public long ClientSequence { get; set; }
 
+    // Plain playback never reaches the server: the client reports only on play, pause and
+    // seek. While the state says "playing", the playhead has moved on by the real time that
+    // passed since that report.
+    public double EffectiveTimestamp(DateTimeOffset now)
+    {
+        if (!IsPlaying)
+            return VideoTimestamp;
+
+        var position = VideoTimestamp + Math.Max(0, (now - RecievedTime).TotalSeconds);
+        return Duration > 0 ? Math.Min(position, Duration) : position;
+    }
+
+    // The same state with its position brought up to date, for a client that was not there
+    // when it was reported.
+    public VideoStateDto AsOf(DateTimeOffset now)
+    {
+        var copy = (VideoStateDto)MemberwiseClone();
+        copy.VideoTimestamp = EffectiveTimestamp(now);
+        copy.RecievedTime = now;
+        return copy;
+    }
+
     public override string ToString() =>
         $"Playing: {IsPlaying} {VideoTimestamp}s Recieved: {RecievedTime:mm:ss} by: {Author} v{Version}";
 }
+
+// What a returning client needs to know: whether anyone else is there to follow, and the
+// current state either way.
+public record RejoinInfo(bool IsAlone, VideoStateDto State);
 
 public record VideoHomeUser(string ConnectionId, string Username, int UserConnectionNum, int Latency)
 {
@@ -81,7 +107,7 @@ public class VideoStateProvider
         ConnectedClients[connectionId] = new(connectionId, username, userConnectionNum, 200);
     }
 
-    public void RemoveUser(string connectionId) => ConnectedClients.TryRemove(connectionId, out _);
+    public bool RemoveUser(string connectionId) => ConnectedClients.TryRemove(connectionId, out _);
 
     public void UpdateUserLatency(string connectionId, int latency)
     {
@@ -114,6 +140,23 @@ public class VideoStateProvider
             restored.Version = ++_version;
             restored.ClientSequence = 0;
             CurrentVideoState = restored;
+        }
+    }
+
+    // The last client left without pausing. Nothing is advancing any more, so stop the clock
+    // here: otherwise whoever opens the page tomorrow would be sent to the end of the film.
+    public void StopClock()
+    {
+        lock (_stateLock)
+        {
+            if (!CurrentVideoState.IsPlaying)
+                return;
+
+            var now = DateTimeOffset.UtcNow;
+            var stopped = CurrentVideoState.AsOf(now);
+            stopped.IsPlaying = false;
+            stopped.Version = ++_version;
+            CurrentVideoState = stopped;
         }
     }
 

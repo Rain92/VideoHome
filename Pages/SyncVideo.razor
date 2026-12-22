@@ -14,6 +14,7 @@
 @inject ToastService ToastService
 @inject AppHubToken HubToken
 @inject YoutubeStreamService Youtube
+@inject CircuitConnection Browser
 
 <div class="watch-layout @(theaterMode ? "is-theater" : null)">
 
@@ -233,6 +234,14 @@
     // the network. See VideoStateDto.Version.
     private long clientSequence;
     private long lastAppliedVersion;
+
+    // Received states are applied one at a time, and a rejoin has to wait its turn as well: a
+    // call that was sent into a dead connection may still be waiting for its timeout.
+    private readonly SemaphoreSlim applyLock = new(1, 1);
+
+    // Set while the element has not (yet) been given videoSource. If the connection dies in
+    // between, the names match but the player still holds the previous film.
+    private bool sourceNotLoaded;
 
     // Completed by the LoadedMetadata video event. Reload/seek/play calls made right
     // after ReloadControl() race the browser actually fetching the new source; a fixed
@@ -603,7 +612,9 @@
             // for the client to have applied it, so ReloadControl() could fire the
             // reload before the browser ever saw the new src - reloading the OLD/empty
             // source and leaving the element stuck at networkState=NO_SOURCE.
+            sourceNotLoaded = true;
             await ApplySourceToPlayer(videoSource ?? "");
+            sourceNotLoaded = false;
             await InvokeAsync(StateHasChanged);
             await WaitForVideoReadyAsync();
             await videoRef.SetCurrentTimeAsync(0);
@@ -738,7 +749,7 @@
                 // this token instead; it never goes near the browser.
                 o.AccessTokenProvider = () => Task.FromResult<string?>(HubToken.Value);
             })
-            .WithAutomaticReconnect()
+            .WithAutomaticReconnect(new KeepRetryingPolicy())
             .Build();
         hubConnection = connection;
 
@@ -756,21 +767,11 @@
 
         // A reconnect gets a fresh ConnectionId, so as far as the server is concerned
         // we are a stranger again: register once more or we vanish from the user list.
-        connection.Reconnected += async _ =>
-        {
-            try
-            {
-                // Whatever we knew is suspect after the gap: at zero, the state that
-                // RequestState answers with is applied unconditionally.
-                lastAppliedVersion = 0;
-                await connection.SendAsync("RegisterUser", username);
-                await connection.SendAsync("RequestState");
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning("Re-registering after reconnect failed: {Error}", ex.Message);
-            }
-        };
+        connection.Reconnected += _ => RejoinAsync();
+
+        // The other half of the trip: the browser losing the server. The hub connection does
+        // not notice, so the page has to leave and come back on its behalf.
+        Browser.Changed += OnBrowserConnectionChanged;
 
         // Everything from here on is what makes the page usable at all, and none of it is
         // retried anywhere else. If the connection or the registration fails, the page would
@@ -792,11 +793,81 @@
         // else's unrelated action happened to push a new state.
             await JS.InvokeVoidAsync("ping", dotnetRef, 0, DateTimeOffset.UtcNow).AsTask();
             await connection.SendAsync("RequestState");
+
+            // The browser may have gone while we were still joining.
+            if (!Browser.IsConnected)
+                await LeaveAsync();
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Could not join the sync session.");
             await ToastService.Error("Sync", "Could not connect to the sync session - reload the page to retry.");
+        }
+    }
+
+    // Not awaited by the circuit: rejoining talks to the browser, which has to wait until the
+    // circuit is done reconnecting.
+    private void OnBrowserConnectionChanged(bool connected) =>
+        _ = InvokeAsync(connected ? RejoinAsync : LeaveAsync);
+
+    private async Task LeaveAsync()
+    {
+        if (hubConnection?.State != HubConnectionState.Connected)
+            return;
+
+        try
+        {
+            logger.LogInformation("Client: {User} lost the connection to the browser.", username);
+            await hubConnection.SendAsync("Leave");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Leaving the sync session failed: {Error}", ex.Message);
+        }
+    }
+
+    // Back after a gap, either of the browser or of the hub connection. The player may have
+    // kept going on its own the whole time, and the others may have moved on.
+    private async Task RejoinAsync()
+    {
+        await applyLock.WaitAsync();
+        try
+        {
+            // Whichever of the two connections is still missing brings us back here.
+            if (!Browser.IsConnected || hubConnection?.State != HubConnectionState.Connected)
+                return;
+
+            var info = await hubConnection.InvokeAsync<RejoinInfo>("Rejoin", username);
+            logger.LogInformation("Client: {User} rejoined at v{Version}, alone: {Alone}.",
+                username, info.State.Version, info.IsAlone);
+
+            if (!await WaitForVideoInteropAsync())
+                return;
+
+            // Events raised during the gap never arrived, so ask the element itself.
+            videoState.CurrentTime = await videoRef.GetCurrentTimeAsync();
+            videoState.Paused = await videoRef.GetPausedAsync();
+
+            if (info.IsAlone && HasVideo && !sourceNotLoaded)
+            {
+                // Nobody to catch up with: what is on this screen is the session. Applying
+                // the server's copy would only make a lone viewer's film jump or pause.
+                lastAppliedVersion = info.State.Version;
+                await SendState(force: true);
+                return;
+            }
+
+            // Whatever we knew is suspect after the gap: at zero, any state is news.
+            lastAppliedVersion = 0;
+            await ApplyState(info.State);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Rejoining the sync session failed: {Error}", ex.Message);
+        }
+        finally
+        {
+            applyLock.Release();
         }
     }
 
@@ -837,6 +908,24 @@
 
     private async Task StateRecieved(VideoStateDto newstate)
     {
+        // Nobody is there to show it to; rejoining fetches the state that counts by then.
+        if (!Browser.IsConnected)
+            return;
+
+        await applyLock.WaitAsync();
+        try
+        {
+            await ApplyState(newstate);
+        }
+        finally
+        {
+            applyLock.Release();
+        }
+    }
+
+    // Caller holds applyLock.
+    private async Task ApplyState(VideoStateDto newstate)
+    {
         // A version we have already applied, or been overtaken past. Duplicates are
         // normal, not an error: the hub re-sends the current state whenever it rejects
         // an update, and that usually names a version this client has long applied.
@@ -864,7 +953,7 @@
         {
             logger.LogInformation($"Client: State recieved. {newstate.Source?.Split('/').LastOrDefault()} {newstate.IsPlaying} {newstate.VideoTimestamp}");
 
-            if (newstate.Source != videoSource)
+            if (newstate.Source != videoSource || sourceNotLoaded)
             {
                 logger.LogInformation("Client: Setting video source.");
                 videoSource = newstate.Source;
@@ -883,7 +972,9 @@
                     // which raced the render batch reaching the client (StateHasChanged
                     // only schedules a render, it doesn't wait for delivery) and could
                     // fire the reload against the still-old/empty source.
+                    sourceNotLoaded = true;
                     await ApplySourceToPlayer(videoSource);
+                    sourceNotLoaded = false;
                     await InvokeAsync(StateHasChanged);
 
                     // This used to only be waited for when !isInitialLoad (it was tied
@@ -905,7 +996,11 @@
                 }
             }
 
-            var willSeek = Math.Abs(newstate.VideoTimestamp - videoState.CurrentTime) > 0.5;
+            // Where the film is by now, not where it was when the state was sent: loading a
+            // source on a slow link takes seconds, and the others kept watching meanwhile.
+            // This component runs in the server process, so both times are the same clock.
+            var target = newstate.EffectiveTimestamp(DateTimeOffset.UtcNow);
+            var willSeek = Math.Abs(target - videoState.CurrentTime) > 0.5;
             var elementPaused = videoState.Paused;
 
             // What the driving below will make the player raise, registered before the
@@ -925,9 +1020,9 @@
             // shows/plays frame 0 of the new source before jumping to the synced spot.
             if (willSeek)
             {
-                logger.LogInformation("Client: Setting time to {Timestamp}.", newstate.VideoTimestamp);
-                await videoRef.SetCurrentTimeAsync(newstate.VideoTimestamp);
-                videoState.CurrentTime = newstate.VideoTimestamp;
+                logger.LogInformation("Client: Setting time to {Timestamp}.", target);
+                await videoRef.SetCurrentTimeAsync(target);
+                videoState.CurrentTime = target;
             }
 
             try
@@ -1142,6 +1237,7 @@
     {
         logger.LogInformation("Client: Disposing razor page.");
 
+        Browser.Changed -= OnBrowserConnectionChanged;
         CancelPendingSeekSend();
 
         if (hubConnection is not null)

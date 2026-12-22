@@ -25,8 +25,20 @@ namespace VideoHome.Server.Hubs
 
         public async Task RequestState()
         {
-            await Clients.Caller.SendAsync("ReceiveState", _stateProvider.CurrentVideoState);
+            await Clients.Caller.SendAsync("ReceiveState", _stateProvider.CurrentVideoState.AsOf(DateTimeOffset.UtcNow));
         }
+
+        // Registers a client that was here before and lost its browser or its connection.
+        public async Task<RejoinInfo> Rejoin(string username)
+        {
+            await RegisterUser(username);
+            return new RejoinInfo(
+                _stateProvider.NumConnectedClients == 1,
+                _stateProvider.CurrentVideoState.AsOf(DateTimeOffset.UtcNow));
+        }
+
+        // The browser behind this connection is gone, though the connection itself is not.
+        public Task Leave() => RemoveCaller();
 
         public override async Task OnConnectedAsync()
         {
@@ -36,8 +48,15 @@ namespace VideoHome.Server.Hubs
 
         public override async Task OnDisconnectedAsync(Exception? exception)
         {
+            await RemoveCaller();
+            await base.OnDisconnectedAsync(exception);
+        }
+
+        private async Task RemoveCaller()
+        {
             var user = _stateProvider.GetUser(Context.ConnectionId);
-            _stateProvider.RemoveUser(Context.ConnectionId);
+            if (!_stateProvider.RemoveUser(Context.ConnectionId))
+                return;
 
             _logger.LogInformation($"User disconnected:  {user}. Number of users is {_stateProvider.NumConnectedClients}");
 
@@ -45,11 +64,13 @@ namespace VideoHome.Server.Hubs
             // stopped. Without this, watching a film to the end and just closing the tab
             // would leave no trace in the history at all.
             if (_stateProvider.NumConnectedClients == 0)
+            {
                 _history.FlushOpenSpan("last client disconnected");
+                _stateProvider.StopClock();
+            }
 
             // Everyone still here needs the new list - the caller is the one leaving.
             await Clients.All.SendAsync("ConnectedUsersChanged", _stateProvider.ListConnectedUsers());
-            await base.OnDisconnectedAsync(exception);
         }
 
         public async Task RegisterUser(string username)

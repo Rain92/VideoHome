@@ -216,7 +216,7 @@ public sealed class WatchHistoryService
 
     // Where the playhead is now. The client only reports on play, pause and seek, so
     // during playback the position has to be extrapolated from the last report - the
-    // same reasoning as VideoStatePersistenceService.EffectiveTimestamp.
+    // same reasoning as VideoStateDto.EffectiveTimestamp.
     private static double Playhead(OpenSpan open, DateTimeOffset now)
     {
         var elapsed = Math.Max(0, (now - open.ReportedUtc).TotalSeconds);

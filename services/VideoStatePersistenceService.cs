@@ -102,16 +102,6 @@ public sealed class VideoStatePersistenceService : BackgroundService
     private static string KeyOf(string? source, bool isPlaying, double timestamp, IEnumerable<string> captionPaths)
         => $"{source}|{isPlaying}|{timestamp:F1}|{string.Join(',', captionPaths)}";
 
-    // Plain playback never reaches the server: the client reports only on play, pause and
-    // seek. So a pair who start a film and watch it through leave the stored timestamp
-    // frozen at the moment they pressed play, and restoring that would rewind them by
-    // however long they had been watching. While the state says "playing", the playhead
-    // has moved on by the elapsed real time since that report.
-    private static double EffectiveTimestamp(VideoStateDto state) =>
-        state.IsPlaying
-            ? state.VideoTimestamp + Math.Max(0, (DateTimeOffset.UtcNow - state.RecievedTime).TotalSeconds)
-            : state.VideoTimestamp;
-
     private void Save()
     {
         try
@@ -132,7 +122,10 @@ public sealed class VideoStatePersistenceService : BackgroundService
             if (_provider.NumConnectedClients == 0)
                 return;
 
-            var timestamp = EffectiveTimestamp(state);
+            // Not the stored timestamp: a pair who start a film and watch it through leave
+            // that frozen at the moment they pressed play, and restoring it would rewind
+            // them by however long they had been watching.
+            var timestamp = state.EffectiveTimestamp(DateTimeOffset.UtcNow);
             var key = KeyOf(state.Source, state.IsPlaying, timestamp, state.CaptionsPath);
             if (key == _lastWrittenKey)
                 return;

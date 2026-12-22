@@ -6,6 +6,7 @@ using Microsoft.Extensions.FileProviders;
 using Microsoft.AspNetCore.StaticFiles;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Components.Server.Circuits;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -15,12 +16,26 @@ services.AddRazorPages();
 services.AddServerSideBlazor(
     options =>
     {
-        options.DisconnectedCircuitRetentionPeriod = TimeSpan.FromSeconds(10);
+        // Long enough to ride out a flaky link or a tab the browser put to sleep. The page
+        // survives as it is and rejoins the session once the browser is back.
+        options.DisconnectedCircuitRetentionPeriod = TimeSpan.FromMinutes(5);
+
+        // After that, make the browser reload. Since .NET 10 the default is to "resume" an expired
+        // circuit from a persisted snapshot instead, but nothing on our page is restored by
+        // that: the overlay goes away over a dead page whose video still plays.
+        options.PersistedCircuitInMemoryMaxRetained = 0;
+
+        // A call sent into a connection that is already gone never returns. Player calls take
+        // milliseconds, so do not let one block applying state for the default minute.
+        options.JSInteropDefaultCallTimeout = TimeSpan.FromSeconds(20);
         options.DetailedErrors = true;
     })
     .AddHubOptions(options =>
     {
-        options.ClientTimeoutInterval = TimeSpan.FromSeconds(20);
+        // Browsers throttle the timers of a background tab, and the client then only pings in
+        // reply to one of our keep-alives - every 20 seconds plus the round trip. A 20 second
+        // limit therefore cut off every idle tab that was far enough away.
+        options.ClientTimeoutInterval = TimeSpan.FromSeconds(60);
         options.EnableDetailedErrors = true;
         options.HandshakeTimeout = TimeSpan.FromSeconds(20);
         options.KeepAliveInterval = TimeSpan.FromSeconds(10);
@@ -30,6 +45,8 @@ services.AddServerSideBlazor(
     });
 
 services.AddSingleton<UserService>();
+services.AddScoped<CircuitConnection>();
+services.AddScoped<CircuitHandler>(sp => sp.GetRequiredService<CircuitConnection>());
 
 // A real cookie, rather than an identity kept in browser localStorage: only a cookie is
 // sent with the plain HTTP requests the <video> element makes, so it is the only thing that
