@@ -1,19 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>13</LangVersion>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="BootstrapBlazor" Version="10.9.0" />
-    <PackageReference Include="BootstrapBlazor.FontAwesome" Version="10.0.3" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="10.0.10" />
-    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.10" />
+    <PackageReference Include="BootstrapBlazor" Version="11.2.4" />
+    <PackageReference Include="BootstrapBlazor.FontAwesome" Version="11.0.0" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <PackageReference Include="Blazored.Video" Version="1.0.1" />
-    <PackageReference Include="MudBlazor" Version="9.7.0" />
+    <PackageReference Include="MudBlazor" Version="9.16.0" />
     <PackageReference Include="SoloX.BlazorLayout" Version="1.0.0-alpha.9" />
     <!-- 6.6.0 stopped resolving most videos (VideoUnavailableException) by Dec 2026.
          6.6.4 no longer depends on AngleSharp, so the old direct pin that lifted its
