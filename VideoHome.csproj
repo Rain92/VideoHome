@@ -13,7 +13,6 @@
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.1" />
     <PackageReference Include="Blazored.Video" Version="1.0.1" />
     <PackageReference Include="MudBlazor" Version="9.16.0" />
-    <PackageReference Include="SoloX.BlazorLayout" Version="1.0.0-alpha.9" />
     <!-- 6.6.0 stopped resolving most videos (VideoUnavailableException) by Dec 2026.
          6.6.4 no longer depends on AngleSharp, so the old direct pin that lifted its
          vulnerable transitive version is gone. Re-run the youtube check after any change. -->
