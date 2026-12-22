@@ -3,7 +3,7 @@
 //
 // Everything a viewer touches is handled here and takes effect immediately; the server hears
 // about it through the element's own events. That also covers what bypasses our buttons, like
-// media keys or the picture-in-picture window.
+// media keys.
 (() => {
     'use strict';
 
@@ -266,11 +266,6 @@
                 case 'unmute': this.setMuted(false); break;
                 case 'captions': this.flag('is-menu', !this.root.classList.contains('is-menu')); break;
                 case 'fullscreen': this.toggleFullscreen(); break;
-                case 'pip':
-                    (document.pictureInPictureElement
-                        ? document.exitPictureInPicture()
-                        : this.video.requestPictureInPicture()).catch(() => { });
-                    break;
             }
         }
 
@@ -345,7 +340,6 @@
 
             this.on(document, 'fullscreenchange webkitfullscreenchange', () =>
                 this.flag('is-fullscreen', (document.fullscreenElement || document.webkitFullscreenElement) === root));
-            this.flag('has-pip', document.pictureInPictureEnabled && video.requestPictureInPicture);
 
             // Only when nothing else has the focus: the file tree uses the arrow keys too.
             this.on(document, 'keydown', e => {

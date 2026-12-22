@@ -336,8 +336,7 @@
 .player-level::-moz-range-thumb { width: 12px; height: 12px; border: none; border-radius: 50%; background: #fff; }
 
 /* ---------- Subtitles ---------- */
-.player:not(.has-captions) .player-captions,
-.player:not(.has-pip) .player-pip { display: none; }
+.player:not(.has-captions) .player-captions { display: none; }
 .player-captions { position: relative; }
 .player.is-captioned .player-captions > .player-btn { color: var(--accent); }
 

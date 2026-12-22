@@ -5,7 +5,8 @@
 @* The markup is static as far as Blazor is concerned: player.js switches classes on the root
    and fills the caption line and menu, so nothing here waits for a round trip to the server. *@
 <div class="player is-paused" @ref="root" tabindex="-1" role="region" aria-label="Video player">
-    <video class="player-video" playsinline webkit-playsinline="true" preload="metadata">
+    @* disablepictureinpicture also removes the button Firefox puts on every video. *@
+    <video class="player-video" playsinline webkit-playsinline="true" preload="metadata" disablepictureinpicture>
         @foreach (var (label, path) in Captions)
         {
             <track @key="path" kind="subtitles" label="@label" srclang="@(label == "Vietnamese" ? "vi" : "en")" src="@path" />
@@ -73,9 +74,6 @@
                 </button>
                 <div class="player-menu" role="menu"></div>
             </div>
-            <button type="button" class="player-btn player-pip" data-act="pip" title="Picture in picture" aria-label="Picture in picture">
-                <i class="fa-solid fa-window-restore" aria-hidden="true"></i>
-            </button>
             <button type="button" class="player-btn" data-act="fullscreen" title="Full screen (f)" aria-label="Full screen">
                 <i class="fa-solid fa-expand when-windowed" aria-hidden="true"></i>
                 <i class="fa-solid fa-compress when-full" aria-hidden="true"></i>

@@ -1,21 +1,22 @@
 /* ---------- Layout ---------- */
 .watch-layout {
-    --side-w: 360px;
-    /* Everything above/below the video inside the player column: page padding,
-       the title row and the gap under it. Used to cap the video by viewport
-       height so the whole page fits without scrolling. */
-    --player-chrome: calc(var(--header-h) + 7rem);
+    --edge: var(--pad-2);
+    --title-gap: 0.5rem;
+    /* The widest 16:9 picture that fits the window's height below the header and the
+       title row, so the page never has to scroll. */
+    --video-w: calc((100dvh - var(--header-h) - 34px - var(--title-gap) - var(--edge) * 2) * 16 / 9);
+    /* The rail takes what the video leaves over, within reason. */
+    --side-w: clamp(280px, calc(100vw - var(--video-w) - var(--edge) * 3), 420px);
 
     display: grid;
-    grid-template-columns: minmax(0, 1fr) var(--side-w);
-    /* Generous column gap: the backlight spills past the frame, and it needs
-       somewhere to land before it reaches the rail. */
-    gap: var(--pad-4);
-    column-gap: 2.5rem;
-    padding: var(--pad-4);
+    grid-template-columns: minmax(0, var(--video-w)) var(--side-w);
+    justify-content: center;
+    gap: var(--edge);
+    padding: var(--edge);
     width: 100%;
-    max-width: 1840px;
-    margin-inline: auto;
+    /* The backlight reaches past the frame and must not make the page scroll. Clip rather
+       than hidden: that would become the scroll container the sticky rail sticks to. */
+    overflow: clip;
     flex: 1;
     min-height: 0;
     align-items: stretch;
@@ -47,7 +48,7 @@
 .watch-player {
     display: flex;
     flex-direction: column;
-    gap: var(--pad-3);
+    gap: var(--title-gap);
     min-width: 0;
     min-height: 0;
 }
@@ -110,24 +111,14 @@
     margin-left: auto;
 }
 
-/* The stage soaks up the leftover column height so the frame can centre in it,
-   both axes, whatever the sidebar's height happens to be. */
-.video-stage {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
+.video-stage { min-height: 0; }
 
 /* Sized box the frame and its backlight share. */
 .video-shell {
     position: relative;
     width: 100%;
-    /* Never taller than the viewport: cap the width at whatever 16:9 allows for
-       the height that's actually left. Keeps the video centred instead of
-       overflowing off the bottom of the page. */
-    max-width: calc((100dvh - var(--player-chrome)) * 16 / 9);
+    max-width: var(--video-w);
+    margin-inline: auto;
 }
 
 /* A 32x18 canvas stretched to full size and blurred hard - the upscale does most
@@ -201,12 +192,12 @@
 .watch-side {
     align-self: start;
     position: sticky;
-    top: calc(var(--header-h) + var(--pad-4));
+    top: calc(var(--header-h) + var(--edge));
     display: flex;
     flex-direction: column;
-    gap: var(--pad-4);
+    gap: var(--edge);
     min-width: 0;
-    max-height: calc(100dvh - var(--header-h) - var(--pad-4) * 2);
+    max-height: calc(100dvh - var(--header-h) - var(--edge) * 2);
     /* Safety valve for short screens: the panels shrink as far as they can and
        the rail scrolls only if they still don't fit. */
     overflow-y: auto;
@@ -370,9 +361,6 @@
 @media (max-width: 1023.98px) {
     .watch-layout {
         grid-template-columns: 1fr;
-        gap: var(--pad-3);
-        column-gap: var(--pad-3);
-        padding: var(--pad-3);
     }
 
     .watch-side {
@@ -380,7 +368,6 @@
         position: static;
         max-height: none;
         overflow: visible;
-        gap: var(--pad-3);
     }
 
     /* The page scrolls here, so the height cap only gets in the way. */
@@ -392,10 +379,11 @@
 }
 
 @media (max-width: 640.98px) {
-    .watch-layout { padding: var(--pad-2); }
     .side-panel   { padding: var(--pad-3); }
     .watch-title  { font-size: 1rem; }
-    .video-frame  { border-radius: var(--radius-md); }
+    /* Edge to edge: on a phone every pixel of width counts. */
+    .video-stage  { margin-inline: calc(var(--edge) * -1); }
+    .video-frame  { border-radius: 0; }
     .tree-scroll {
         margin: 0 calc(var(--pad-3) * -1) calc(var(--pad-3) * -1);
         padding: 0 var(--pad-3) var(--pad-3);
