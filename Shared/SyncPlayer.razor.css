@@ -1,0 +1,424 @@
+.player {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    color: #fff;
+    outline: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    container-type: inline-size;
+    --edge: clamp(0.75rem, 2cqi, 1.5rem);
+}
+.player.is-fullscreen { background: #000; }
+
+.player-video {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    background: transparent;
+}
+
+/* Which half of a two-state icon is showing. */
+.player.is-paused .when-playing,
+.player:not(.is-paused) .when-paused,
+.player.is-muted .when-loud,
+.player:not(.is-muted) .when-muted,
+.player.is-fullscreen .when-windowed,
+.player:not(.is-fullscreen) .when-full { display: none; }
+
+/* ---------- Showing and hiding ---------- */
+.player-bar, .player-center, .player-title {
+    opacity: 1;
+    transition: opacity 220ms var(--ease), translate 220ms var(--ease);
+}
+.player:not(.has-video) :is(.player-bar, .player-center, .player-title) { display: none; }
+
+.player.is-idle:not(.is-paused) { cursor: none; }
+.player.is-idle:not(.is-paused) :is(.player-bar, .player-center, .player-title) {
+    opacity: 0;
+    pointer-events: none;
+}
+.player.is-idle:not(.is-paused) .player-bar { translate: 0 8px; }
+
+/* ---------- Title, only where the page header is out of sight ---------- */
+.player-title {
+    position: absolute;
+    inset: 0 0 auto;
+    display: none;
+    padding: 1.25rem 1.5rem 3.5rem;
+    background: linear-gradient(rgb(0 0 0 / 0.7), transparent);
+    font-size: 1.125rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    pointer-events: none;
+}
+.player.is-fullscreen .player-title { display: block; }
+
+/* ---------- Centre ---------- */
+.player-center {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: clamp(1.25rem, 6cqi, 3rem);
+}
+.player-center button {
+    position: relative;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    cursor: pointer;
+    /* Without this a phone holds back every quick tap, waiting for a double-tap zoom. */
+    touch-action: manipulation;
+    transition: scale 160ms var(--ease), background 160ms var(--ease), opacity 160ms var(--ease);
+}
+.player-center button:active { scale: 0.93; }
+
+.player-big {
+    width: clamp(56px, 11cqi, 84px);
+    aspect-ratio: 1;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: clamp(1.25rem, 2.8cqi, 1.9rem);
+    box-shadow: 0 0 0 8px rgb(245 185 66 / 0.16), 0 12px 40px -8px rgb(0 0 0 / 0.7);
+}
+.player-big:hover { background: var(--accent-hi); scale: 1.05; }
+.player-big .fa-play { margin-left: 0.14em; }
+
+.player-round {
+    width: 52px;
+    height: 52px;
+    background: rgb(10 13 20 / 0.55);
+    color: #fff;
+    font-size: 1.6rem;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+/* The number sits inside the arrow's ring. */
+.player-round > *, .player-skip > * { grid-area: 1 / 1; }
+.player-round span, .player-skip span {
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+.player-round span { font-size: 0.625rem; }
+
+.player-join {
+    position: absolute;
+    top: calc(100% + 1.1rem);
+    display: none;
+    color: #fff;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    white-space: nowrap;
+    text-shadow: 0 1px 6px #000;
+}
+.player.is-blocked .player-join { display: block; }
+
+/* With a mouse the bar has all of this, and a click anywhere pauses: only the paused
+   state gets its big button. */
+@media (hover: hover) {
+    .player-center { pointer-events: none; }
+    .player-center .player-round { display: none; }
+    .player:not(.is-paused) .player-big { opacity: 0; scale: 1.25; }
+    .player.is-paused .player-big { pointer-events: auto; }
+}
+/* Something is on its way; the spinner takes the button's place. */
+.player.is-buffering .player-big { opacity: 0; pointer-events: none; }
+
+/* ---------- Spinner, sound hint, error ---------- */
+.player-spinner {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 56px;
+    height: 56px;
+    margin: -28px 0 0 -28px;
+    border: 3px solid rgb(255 255 255 / 0.18);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    opacity: 0;
+    pointer-events: none;
+    animation: player-spin 800ms linear infinite paused;
+    transition: opacity 160ms var(--ease);
+}
+.player.has-video.is-buffering .player-spinner {
+    opacity: 1;
+    animation-play-state: running;
+    /* A seek inside the buffer is over before this; it should not flicker. */
+    transition-delay: 250ms;
+}
+@keyframes player-spin { to { rotate: 360deg; } }
+
+.player-sound, .player-error {
+    position: absolute;
+    z-index: 2;
+    display: none;
+    align-items: center;
+    gap: 0.55rem;
+    border: 1px solid rgb(255 255 255 / 0.14);
+    border-radius: 999px;
+    background: rgb(10 13 20 / 0.72);
+    color: #fff;
+    font-size: 0.875rem;
+    font-weight: 600;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+.player-sound {
+    top: var(--edge);
+    right: var(--edge);
+    padding: 0.55rem 1rem;
+    cursor: pointer;
+    transition: background 140ms var(--ease), color 140ms var(--ease);
+}
+.player-sound i { color: var(--accent); }
+.player-sound:hover { background: var(--accent); color: var(--accent-ink); }
+.player-sound:hover i { color: inherit; }
+.player.has-video.is-sound-pending:not(.is-paused) .player-sound { display: inline-flex; }
+
+.player-error {
+    top: 50%;
+    left: 50%;
+    margin: 0;
+    padding: 0.7rem 1.2rem;
+    translate: -50% -50%;
+    white-space: nowrap;
+}
+.player-error i { color: var(--danger); }
+.player.is-error .player-error { display: inline-flex; }
+.player.is-error .player-center { display: none; }
+
+/* ---------- Bar ---------- */
+.player-bar {
+    position: absolute;
+    inset: auto 0 0;
+    padding: 4rem var(--edge) 0.6rem;
+    background: linear-gradient(transparent, rgb(0 0 0 / 0.35) 40%, rgb(0 0 0 / 0.82));
+    /* The gradient reaches far up; only the controls themselves take clicks. */
+    pointer-events: none;
+}
+.player-bar > * { pointer-events: auto; }
+.player.is-idle:not(.is-paused) .player-bar > * { pointer-events: none; }
+
+.player-seek {
+    position: relative;
+    height: 22px;
+    cursor: pointer;
+    touch-action: none;
+    --played: 0;
+    --buffered: 0;
+    --tip: 0;
+}
+.player-rail {
+    position: absolute;
+    inset: 9px 0;
+    border-radius: 99px;
+    background: rgb(255 255 255 / 0.22);
+    overflow: hidden;
+    transition: inset 140ms var(--ease);
+}
+.player-seek:hover .player-rail,
+.player.is-dragging .player-rail { inset: 8px 0; }
+.player-buffered, .player-played {
+    position: absolute;
+    inset: 0;
+    transform-origin: left;
+}
+.player-buffered { background: rgb(255 255 255 / 0.28); transform: scaleX(var(--buffered)); }
+.player-played {
+    background: linear-gradient(90deg, var(--accent-lo), var(--accent-hi));
+    transform: scaleX(var(--played));
+}
+.player-thumb {
+    position: absolute;
+    top: 50%;
+    left: calc(var(--played) * 100%);
+    width: 14px;
+    height: 14px;
+    margin: -7px 0 0 -7px;
+    border-radius: 50%;
+    background: var(--accent-hi);
+    box-shadow: 0 0 0 4px rgb(245 185 66 / 0.25), 0 1px 4px rgb(0 0 0 / 0.6);
+    scale: 0;
+    transition: scale 140ms var(--ease);
+}
+.player-seek:hover .player-thumb,
+.player-seek:focus-visible .player-thumb { scale: 1; }
+.player.is-dragging .player-thumb { scale: 1.2; }
+.player-tip {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: calc(var(--tip) * 100%);
+    padding: 0.2rem 0.5rem;
+    border-radius: var(--radius-sm);
+    background: rgb(10 13 20 / 0.9);
+    font-size: 0.75rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    translate: -50% 0;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms var(--ease);
+}
+.player-seek:hover .player-tip,
+.player.is-dragging .player-tip { opacity: 1; }
+
+.player-row {
+    display: flex;
+    align-items: center;
+    gap: 0.15rem;
+    margin-inline: -0.5rem;
+}
+.player-btn {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: rgb(255 255 255 / 0.88);
+    font-size: 1.0625rem;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background 140ms var(--ease), color 140ms var(--ease), scale 140ms var(--ease);
+}
+.player-btn:hover { background: rgb(255 255 255 / 0.14); color: #fff; }
+.player-btn:active { scale: 0.92; }
+.player-skip i { font-size: 1.35rem; }
+.player-skip span { font-size: 0.5rem; }
+
+.player-time {
+    margin-inline: 0.5rem auto;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.player-total { color: rgb(255 255 255 / 0.6); font-weight: 500; }
+.player-total::before { content: "/"; margin-inline: 0.35rem; }
+
+/* ---------- Volume ---------- */
+.player-volume { display: flex; align-items: center; }
+.player-level {
+    width: 0;
+    height: 16px;
+    margin: 0;
+    opacity: 0;
+    appearance: none;
+    -webkit-appearance: none;
+    background: transparent;
+    cursor: pointer;
+    transition: width 200ms var(--ease), opacity 160ms var(--ease), margin 200ms var(--ease);
+    --level: 1;
+    --fill: linear-gradient(90deg, var(--accent) calc(var(--level) * 100%), rgb(255 255 255 / 0.25) 0);
+}
+.player-volume:hover .player-level,
+.player-level:focus-visible { width: 76px; margin-inline: 0.25rem 0.4rem; opacity: 1; }
+.player-level::-webkit-slider-runnable-track { height: 4px; border-radius: 99px; background: var(--fill); }
+.player-level::-moz-range-track { height: 4px; border-radius: 99px; background: var(--fill); }
+.player-level::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 12px;
+    height: 12px;
+    margin-top: -4px;
+    border-radius: 50%;
+    background: #fff;
+}
+.player-level::-moz-range-thumb { width: 12px; height: 12px; border: none; border-radius: 50%; background: #fff; }
+
+/* ---------- Subtitles ---------- */
+.player:not(.has-captions) .player-captions,
+.player:not(.has-pip) .player-pip { display: none; }
+.player-captions { position: relative; }
+.player.is-captioned .player-captions > .player-btn { color: var(--accent); }
+
+.player-menu {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 0.6rem);
+    display: grid;
+    min-width: 150px;
+    padding: 0.35rem;
+    border: 1px solid rgb(255 255 255 / 0.12);
+    border-radius: var(--radius-md);
+    background: rgb(16 20 30 / 0.92);
+    box-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.8);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    opacity: 0;
+    visibility: hidden;
+    translate: 0 6px;
+    transition: opacity 140ms var(--ease), translate 140ms var(--ease), visibility 140ms;
+}
+.player.is-menu .player-menu { opacity: 1; visibility: visible; translate: 0; }
+/* ::deep: player.js creates these, so they carry no scope attribute. */
+.player-menu ::deep button {
+    display: flex;
+    justify-content: space-between;
+    padding: 0.5rem 0.7rem;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: rgb(255 255 255 / 0.85);
+    font: 500 0.875rem/1.3 var(--font-sans);
+    text-align: left;
+    cursor: pointer;
+}
+.player-menu ::deep button:hover { background: rgb(255 255 255 / 0.1); color: #fff; }
+.player-menu ::deep button[aria-checked="true"] { color: var(--accent); font-weight: 600; }
+.player-menu ::deep button[aria-checked="true"]::after { content: "✓"; }
+
+.player-cues {
+    position: absolute;
+    inset: auto 6% 1.25rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.2rem;
+    pointer-events: none;
+    transition: translate 220ms var(--ease);
+}
+/* Out of the way of the bar while that is up. */
+.player:not(.is-idle) .player-cues,
+.player.is-paused .player-cues { translate: 0 -4.25rem; }
+.player-cues ::deep span {
+    padding: 0.12em 0.55em;
+    border-radius: 0.3em;
+    background: rgb(0 0 0 / 0.62);
+    font-size: clamp(0.9rem, 2.5cqi, 2.4rem);
+    font-weight: 500;
+    line-height: 1.35;
+    text-align: center;
+    text-wrap: balance;
+    white-space: pre-line;
+}
+
+/* ---------- Touch and small players ---------- */
+@media (hover: none) {
+    /* The centre has these, in a size for thumbs. The volume is on the phone itself. */
+    .player-row .on-desk, .player-level { display: none; }
+    .player-row { margin-inline-start: 0; }
+    .player-btn { width: 44px; height: 44px; }
+    .player-thumb { scale: 1; }
+    .player-big { background: rgb(10 13 20 / 0.55); color: #fff; box-shadow: none; }
+    .player.is-paused .player-big { background: var(--accent); color: var(--accent-ink); }
+}
+@container (max-width: 480px) {
+    .player-bar { padding-top: 2.5rem; padding-bottom: 0.25rem; }
+    .player-time { margin-inline-start: 0.25rem; font-size: 0.75rem; }
+    /* No room left between the buttons and the bar: the top is still free. */
+    .player:not(.is-idle) .player-cues, .player.is-paused .player-cues { inset: 0.6rem 6% auto; translate: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .player *, .player { transition-duration: 1ms !important; }
+}

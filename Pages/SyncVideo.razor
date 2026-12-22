@@ -58,47 +58,12 @@
                    markup never changes, only the pixels. *@
                 <canvas class="video-ambient" width="32" height="18" aria-hidden="true"></canvas>
 
-                @* is-paused keeps the skip overlay visible while the native controls
-                   are. A class rather than :has(video:paused) because :paused is
-                   Safari-only - and as one invalid selector in a shared rule it would
-                   take the :hover reveal down with it in Chrome and Firefox. *@
-                <div class="video-frame @(videoState.Paused ? "is-paused" : null)">
-                    <BlazoredVideo @ref="videoRef" controls playsinline
-                                   webkit-playsinline="true"
-                                   muted
-                                   EventFired="OnEvent"
-                                   VideoEventOptions="options">
-                        @* Omitted for a DASH manifest: dash.js owns the element's src there,
-                           and letting the browser try to load an .mpd as video/mp4 first only
-                           earns a failed request. *@
-                        @if (!IsDashSource)
-                        {
-                            <source src="@videoSource" type="video/mp4"/>
-                        }
-                        <!-- Caption files -->
-                        @for (var i = 0; i < videoCaptions.Count; i++)
-                        {
-                            var (lang, path) = videoCaptions[i];
-                            <track @key="path" kind="subtitles" label="@lang" srclang="@SrcLang(lang)" src="@path"
-                                   default="@(i == 0)"/>
-                        }
-                    </BlazoredVideo>
-
-                    @* On the video rather than in the native control bar, because the
-                       bar is closed shadow DOM: controlslist can only remove built-in
-                       items, nothing can be added. CSS reveals this whenever the native
-                       controls are showing - on hover, or while paused. *@
-                    @if (HasVideo)
-                    {
-                        <button type="button"
-                                class="player-skip-back"
-                                title="Back @(SKIP_BACK_SECONDS)s"
-                                aria-label="Skip back @(SKIP_BACK_SECONDS) seconds"
-                                @onclick="SkipBack">
-                            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
-                            <span class="player-skip-num">@SKIP_BACK_SECONDS</span>
-                        </button>
-                    }
+                <div class="video-frame">
+                    <SyncPlayer @ref="player"
+                                Title="@videoSourceTitle"
+                                Captions="videoCaptions"
+                                EventFired="OnPlayerEvent"
+                                JoinRequested="OnJoinRequested" />
 
                     @if (!HasVideo)
                     {
@@ -196,34 +161,11 @@
 
 
 @code {
-    // How far the back button jumps. Kept as an int so the markup can print it into
-    // the label and the tooltip without formatting it first.
-    private const int SKIP_BACK_SECONDS = 10;
+    // The last thing the player told us, and what gets sent to the others.
+    private PlayerState playerState = PlayerState.Empty;
 
-    private readonly Dictionary<VideoEvents, VideoStateOptions> options = new();
-    private VideoState videoState = new();
-
-    // > 0 while we drive the player (remote update or source switch). Anything it
-    // raises in that window is our own doing, not the user's - never send it back.
-    private int suppressSendDepth;
-
-    // The events our own driving will still make the player raise after the handler
-    // has returned: Seeked after a seek, Playing once buffering allows, Pause after
-    // pausing. The fixed tail window this replaces was wrong in both directions - on
-    // a slow connection the player could still be buffering when it closed, and the
-    // stale events then leaked out as if the user had acted, which is what created
-    // the "have to pause/play to resync" drift after skipping around.
-    private readonly HashSet<VideoEvents> expectedSettleEvents = new();
-    private readonly object settleLock = new();
-    private DateTimeOffset settleDeadline = DateTimeOffset.MinValue;
-
-    // Safety valve: if a waited-for event never arrives (seek dropped, autoplay
-    // refused, broken source), suppression must not leave this client mute forever.
-    private const double SETTLE_TIMEOUT_SECONDS = 10;
-
-    // Scrubbing fires Seeking once per step, and publishing each one made the other
-    // side seek and rebuffer at every intermediate stop - falling further behind with
-    // each hop. Held briefly so only the position the user settles on is sent.
+    // Skipping back three times is three seeks; only the position the viewer ends up at is
+    // sent, or the other side would rebuffer at every stop and fall further behind.
     private const int SEEK_SEND_DEBOUNCE_MS = 300;
     private CancellationTokenSource? seekSendDebounce;
     private bool pendingSeekSend;
@@ -243,19 +185,12 @@
     // between, the names match but the player still holds the previous film.
     private bool sourceNotLoaded;
 
-    // Completed by the LoadedMetadata video event. Reload/seek/play calls made right
-    // after ReloadControl() race the browser actually fetching the new source; a fixed
-    // Task.Delay either wastes time or (worse) is too short and the seek is silently
-    // dropped because the element isn't ready yet.
-    private readonly List<TaskCompletionSource<bool>> pendingVideoReadyWaiters = new();
-
-    private BlazoredVideo videoRef = null!;
+    private SyncPlayer? player;
     private string? streamInputBoxContent = "";
     private HubConnection? hubConnection;
     private string username = "Invalid";
     string? videoSource = "";
     string videoSourceTitle = "";
-    bool isMobile;
 
     List<(string, string)> videoCaptions = new();
 
@@ -287,107 +222,11 @@
         }
     }
 
-    // Jumps this client back and publishes where it landed, so everyone rewinds
-    // together - the point of the button is catching the line nobody heard.
-    private async Task SkipBack()
-    {
-        if (!HasVideo || !await WaitForVideoInteropAsync())
-            return;
-
-        try
-        {
-            // Read the position off the element rather than trusting videoState: that
-            // one only advances when the player raises TimeUpdate, so it can be a few
-            // hundred ms behind, and the jump would be off by that much.
-            var target = Math.Max(0, await videoRef.GetCurrentTimeAsync() - SKIP_BACK_SECONDS);
-
-            // A scrub send still in its debounce window would republish the pre-jump
-            // position right after the forced send below.
-            CancelPendingSeekSend();
-
-            // The Seeking/Seeked (and Playing, once buffered) this seek raises are our
-            // own doing; the forced send below is what tells the other side.
-            var settle = new List<VideoEvents> { VideoEvents.Seeked };
-            if (!videoState.Paused)
-                settle.Add(VideoEvents.Playing);
-            BeginSettleSuppression(settle);
-
-            await videoRef.SetCurrentTimeAsync(target);
-
-            // The Seeking event that follows carries this too, but SendState below
-            // reads the cached state and would otherwise publish the old position.
-            videoState.CurrentTime = target;
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning("Skipping back failed: {Error}", ex.Message);
-            return;
-        }
-
-        // Forced: a click is an explicit action, and it can land while suppression from
-        // a state we just applied is still active - the player's own Seeking event would
-        // then be held back and only this client would move.
-        await SendState(force: true);
-    }
-
     private bool HasVideo => !string.IsNullOrEmpty(videoSource);
 
     // PlayYoutube points both clients at our own /youtube/{id} proxy route, so the
     // prefix is what distinguishes a stream from a file off disk.
     private bool IsYoutubeSource => videoSource?.StartsWith("/youtube/", StringComparison.Ordinal) == true;
-
-    // A DASH manifest is handed to dash.js instead of to the element directly. Kept as a
-    // suffix check on the source rather than a separate flag so it survives a source that
-    // arrived from the hub or from persisted state, not just one this client chose.
-    private bool IsDashSource => videoSource?.EndsWith("/manifest.mpd", StringComparison.Ordinal) == true;
-
-    // The single place a source reaches the browser. dash.js has to attach instead of the
-    // element loading a URL, and a browser without Media Source Extensions cannot run it at
-    // all - so that case drops to the muxed stream. videoSource deliberately keeps naming the
-    // manifest either way: it is what the shared state holds, the other client may well
-    // support DASH, and every comparison against incoming state reads it.
-    private async Task ApplySourceToPlayer(string src)
-    {
-        if (!IsDashSource)
-        {
-            await DetachDash();
-            await videoRef.SetSrcAsync(src);
-            return;
-        }
-
-        bool attached;
-        try
-        {
-            attached = await JS.InvokeAsync<bool>("videoHome.attachDash", src);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning("Client: dash.js could not be started: {Error}", ex.Message);
-            attached = false;
-        }
-
-        if (attached)
-            return;
-
-        // "/youtube/{id}/manifest.mpd" -> "/youtube/{id}", the 360p single-file route.
-        var muxed = src[..src.LastIndexOf('/')];
-        logger.LogInformation("Client: no DASH support here, falling back to {Source}.", muxed);
-        await videoRef.SetSrcAsync(muxed);
-    }
-
-    private async Task DetachDash()
-    {
-        try
-        {
-            await JS.InvokeVoidAsync("videoHome.detachDash");
-        }
-        catch (Exception ex)
-        {
-            // Nothing was attached, or the circuit is going away. Neither should block the
-            // source that is about to load.
-            logger.LogDebug("Client: detaching dash.js failed: {Error}", ex.Message);
-        }
-    }
 
     private static string Initial(string name)
         => string.IsNullOrWhiteSpace(name) ? "?" : char.ToUpperInvariant(name.Trim()[0]).ToString();
@@ -493,65 +332,27 @@
 
     private static readonly List<(string, string)> LangMap = [("English", ".vtt"), ("English", ".en.vtt"), ("Vietnamese", ".vn.vtt"), ("Vietnamese", ".vi.vtt")];
 
-    private static string SrcLang(string lang) => lang switch
+    // The page can be handed a state before the player's first render has completed. Waiting
+    // means it is applied then, instead of being dropped.
+    private async Task<bool> WaitForPlayerAsync()
     {
-        "Vietnamese" => "vi",
-        _ => "en"
-    };
-
-    private bool videoInteropReady;
-
-    // BlazoredVideo only creates the JS handle it drives the element through once its own
-    // first render has completed, and a state push can easily beat that: signing in is a
-    // real redirect now, so the page comes up with the shared state already waiting and the
-    // very first thing we do is reach for a player that is not wired up yet. The interop
-    // then throws, which used to vanish into the hub callback and leave a dead player.
-    // Waiting also means a state arriving this early is applied instead of being dropped.
-    private async Task<bool> WaitForVideoInteropAsync()
-    {
-        if (videoInteropReady)
-            return true;
-
-        for (var attempt = 0; attempt < 100; attempt++)
-        {
-            if (videoRef is not null)
-            {
-                try
-                {
-                    // Any read will do - we only care that the handle behind it exists.
-                    await videoRef.GetReadyStateAsync();
-                    videoInteropReady = true;
-                    return true;
-                }
-                catch (ArgumentNullException)
-                {
-                    // Not wired up yet; the handle appears when its first render finishes.
-                }
-            }
-
+        for (var attempt = 0; player is null && attempt < 100; attempt++)
             await Task.Delay(50);
-        }
 
-        logger.LogWarning("Client: The video element never became usable from the server.");
-        return false;
-    }
-
-    // Waits for the video element to report LoadedMetadata, with a timeout fallback
-    // so a stalled/broken source can't hang the sync flow forever.
-    private async Task WaitForVideoReadyAsync()
-    {
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        pendingVideoReadyWaiters.Add(tcs);
         try
         {
-            var winner = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
-            if (winner != tcs.Task)
-                logger.LogWarning("Client: Timed out waiting for video metadata to load.");
+            if (player is not null)
+            {
+                await player.Ready.WaitAsync(TimeSpan.FromSeconds(10));
+                return true;
+            }
         }
-        finally
+        catch (Exception ex)
         {
-            pendingVideoReadyWaiters.Remove(tcs);
+            logger.LogWarning("Client: The player could not be started: {Error}", ex.Message);
         }
+
+        return false;
     }
 
     private List<(string, string)> GetCaptions(string videoPath)
@@ -570,71 +371,28 @@
 
     private async Task SetVideoSource(string src, bool setCaptions, string? title = null)
     {
-        if (!await WaitForVideoInteropAsync())
+        if (!await WaitForPlayerAsync())
             return;
 
-        // Pausing and reloading below makes the player raise its own events while
-        // videoSource already points at the new file. Hold those back, otherwise we
-        // publish the new source together with the old video's position.
-        suppressSendDepth++;
-        try
-        {
-            videoSource = src;
-            videoCaptions = setCaptions ? GetCaptions(src) : new();
+        // A seek still waiting to be sent belongs to the old video.
+        CancelPendingSeekSend();
 
-            // A local file's name is its title; a YouTube source is just an id, so the
-            // caller passes the real one.
-            videoSourceTitle = title ?? videoSource?.Split('/').LastOrDefault() ?? "";
+        videoSource = src;
+        videoCaptions = setCaptions ? GetCaptions(src) : new();
 
-            var elementWasPlaying = !videoState.Paused;
+        // A local file's name is its title; a YouTube source is just an id, so the
+        // caller passes the real one.
+        videoSourceTitle = title ?? videoSource?.Split('/').LastOrDefault() ?? "";
 
-            // The cached state still describes the previous video. A fresh source
-            // always starts at zero, so reset before anyone can read it.
-            videoState = new VideoState { Paused = true, CurrentTime = 0 };
+        // A fresh source always starts paused at zero.
+        playerState = PlayerState.Empty;
 
-            // A scrub send still in its debounce window belongs to the old video.
-            CancelPendingSeekSend();
+        sourceNotLoaded = true;
+        await player!.LoadAsync(src);
+        sourceNotLoaded = false;
 
-            // The pause and the seek-to-zero below come back as events well after this
-            // handler is done - they are ours, not the user's.
-            var settle = new List<VideoEvents> { VideoEvents.Seeked };
-            if (elementWasPlaying)
-                settle.Add(VideoEvents.Pause);
-            BeginSettleSuppression(settle);
-
-            await videoRef.PausePlayback();
-
-            // SetSrcAsync talks to the browser element directly and is what actually
-            // starts the reload - it doesn't depend on Blazor's render batch having
-            // reached the browser first. Relying on StateHasChanged() + ReloadControl()
-            // (re-reading whatever the <source> tag's src happens to be at that moment)
-            // raced the render: StateHasChanged only schedules a render, it doesn't wait
-            // for the client to have applied it, so ReloadControl() could fire the
-            // reload before the browser ever saw the new src - reloading the OLD/empty
-            // source and leaving the element stuck at networkState=NO_SOURCE.
-            sourceNotLoaded = true;
-            await ApplySourceToPlayer(videoSource ?? "");
-            sourceNotLoaded = false;
-            await InvokeAsync(StateHasChanged);
-            await WaitForVideoReadyAsync();
-            await videoRef.SetCurrentTimeAsync(0);
-
-            // Unmute after reload if not initial load
-            if (!isInitialLoad) // && isMobile)
-            {
-                await videoRef.SetMutedAsync(false);
-            }
-
-            isInitialLoad = false;
-        }
-        finally
-        {
-            suppressSendDepth--;
-        }
-
-        // Picking a video is an explicit action: it must reach the other side even
-        // though we just muted our own event stream.
-        await SendState(force: true);
+        await InvokeAsync(StateHasChanged);
+        await SendState();
     }
 
     private readonly long maxFileSize = 2L * 1024 * 1024 * 1024;
@@ -715,9 +473,6 @@
     {
         dotnetRef = DotNetObjectReference.Create(this);
 
-        var userAgent = await JS.InvokeAsync<string>("eval", "navigator.userAgent");
-        isMobile = userAgent.Contains("iPad") || userAgent.Contains("iPhone");
-
         try
         {
             ambientEnabled = await JS.InvokeAsync<bool>("videoHome.getAmbient");
@@ -729,14 +484,6 @@
         }
 
         RefreshFileTree();
-        var allOptionsEnabled = new VideoStateOptions { All = true };
-        foreach (var item in (VideoEvents[])Enum.GetValues(typeof(VideoEvents)))
-        {
-            if (item != VideoEvents.NotSet)
-            {
-                options[item] = allOptionsEnabled;
-            }
-        }
 
         var authstate = await AuthenticationStateProvider.GetAuthenticationStateAsync();
         username = authstate.User?.Identity?.Name ?? "Invalid";
@@ -841,19 +588,18 @@
             logger.LogInformation("Client: {User} rejoined at v{Version}, alone: {Alone}.",
                 username, info.State.Version, info.IsAlone);
 
-            if (!await WaitForVideoInteropAsync())
+            if (!await WaitForPlayerAsync())
                 return;
 
-            // Events raised during the gap never arrived, so ask the element itself.
-            videoState.CurrentTime = await videoRef.GetCurrentTimeAsync();
-            videoState.Paused = await videoRef.GetPausedAsync();
+            // Events raised during the gap never arrived, so ask the player itself.
+            playerState = await player!.GetStateAsync();
 
             if (info.IsAlone && HasVideo && !sourceNotLoaded)
             {
                 // Nobody to catch up with: what is on this screen is the session. Applying
                 // the server's copy would only make a lone viewer's film jump or pause.
                 lastAppliedVersion = info.State.Version;
-                await SendState(force: true);
+                await SendState();
                 return;
             }
 
@@ -888,13 +634,13 @@
     {
         return new VideoStateDto
         {
-            IsPlaying = !videoState.Paused,
+            IsPlaying = !playerState.Paused,
             Source = videoSource,
             Title = videoSourceTitle,
             CaptionsLang = videoCaptions.Select(t => t.Item1).ToList(),
             CaptionsPath = videoCaptions.Select(t => t.Item2).ToList(),
-            VideoTimestamp = videoState.CurrentTime,
-            Duration = videoState.Duration,
+            VideoTimestamp = playerState.Time,
+            Duration = playerState.Duration,
 
             // Lets the server order our sends among themselves and detect a report
             // composed before an in-flight broadcast reached us. Version stays 0 -
@@ -903,8 +649,6 @@
             BasedOnVersion = lastAppliedVersion
         };
     }
-
-    private bool isInitialLoad = true;
 
     private async Task StateRecieved(VideoStateDto newstate)
     {
@@ -938,7 +682,7 @@
 
         // Not "give up if the player isn't ready": a freshly loaded page gets its state
         // pushed immediately, so bailing out here would drop the only update it receives.
-        if (!await WaitForVideoInteropAsync())
+        if (!await WaitForPlayerAsync())
             return;
 
         if (newstate.Version != 0)
@@ -948,7 +692,6 @@
         // supersedes it, and sending it later would fight the sender.
         CancelPendingSeekSend();
 
-        suppressSendDepth++;
         try
         {
             logger.LogInformation($"Client: State recieved. {newstate.Source?.Split('/').LastOrDefault()} {newstate.IsPlaying} {newstate.VideoTimestamp}");
@@ -962,88 +705,25 @@
                     ? videoSource?.Split('/').LastOrDefault() ?? ""
                     : newstate.Title;
 
-                // Cached state belongs to the previous video - a new source is at zero.
-                videoState = new VideoState { Paused = true, CurrentTime = 0 };
-
                 if (!string.IsNullOrEmpty(videoSource))
                 {
-                    // SetSrcAsync talks to the browser element directly instead of
-                    // going through the <source> tag + StateHasChanged()/ReloadControl(),
-                    // which raced the render batch reaching the client (StateHasChanged
-                    // only schedules a render, it doesn't wait for delivery) and could
-                    // fire the reload against the still-old/empty source.
                     sourceNotLoaded = true;
-                    await ApplySourceToPlayer(videoSource);
+                    await player!.LoadAsync(videoSource);
                     sourceNotLoaded = false;
-                    await InvokeAsync(StateHasChanged);
-
-                    // This used to only be waited for when !isInitialLoad (it was tied
-                    // to the unmute step below), so the very first video a client ever
-                    // loaded - exactly the case when someone freshly joins a session -
-                    // went straight into seeking/playing with zero time for the browser
-                    // to fetch metadata. That race is why a newly joined client would
-                    // sometimes just not show the video until some later, unrelated
-                    // update happened to retrigger the seek.
-                    await WaitForVideoReadyAsync();
-
-                    // Unmute after reload if not initial load
-                    if (!isInitialLoad) // && isMobile)
-                    {
-                        await videoRef.SetMutedAsync(false);
-                    }
-
-                    isInitialLoad = false;
                 }
+
+                await InvokeAsync(StateHasChanged);
             }
 
-            // Where the film is by now, not where it was when the state was sent: loading a
-            // source on a slow link takes seconds, and the others kept watching meanwhile.
-            // This component runs in the server process, so both times are the same clock.
+            if (string.IsNullOrEmpty(videoSource))
+                return;
+
+            // Where the film is by now, not where it was when the state was sent: the others
+            // kept watching meanwhile. This component runs in the server process, so both
+            // times are the same clock.
             var target = newstate.EffectiveTimestamp(DateTimeOffset.UtcNow);
-            var willSeek = Math.Abs(target - videoState.CurrentTime) > 0.5;
-            var elementPaused = videoState.Paused;
-
-            // What the driving below will make the player raise, registered before the
-            // first call so an event that comes back mid-handler is consumed too. Only
-            // real transitions: play() on an already-playing element raises nothing, and
-            // waiting for an event that never comes would mute us until the timeout.
-            var settle = new List<VideoEvents>();
-            if (willSeek)
-                settle.Add(VideoEvents.Seeked);
-            if (newstate.IsPlaying && (willSeek || elementPaused))
-                settle.Add(VideoEvents.Playing);
-            if (!newstate.IsPlaying && !elementPaused)
-                settle.Add(VideoEvents.Pause);
-            BeginSettleSuppression(settle);
-
-            // Seek before starting playback, not after: seeking post-play briefly
-            // shows/plays frame 0 of the new source before jumping to the synced spot.
-            if (willSeek)
-            {
-                logger.LogInformation("Client: Setting time to {Timestamp}.", target);
-                await videoRef.SetCurrentTimeAsync(target);
-                videoState.CurrentTime = target;
-            }
-
-            try
-            {
-                if (newstate.IsPlaying)
-                {
-                    logger.LogInformation("Client: Starting playback.");
-                    await videoRef.StartPlayback();
-                }
-                else
-                {
-                    logger.LogInformation("Client: Pausing playback.");
-                    await videoRef.PausePlayback();
-                }
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning("Autoplay failed: {Error}", ex.Message);
-            }
-
-            await InvokeAsync(StateHasChanged);
+            playerState = new PlayerState(target, !newstate.IsPlaying, newstate.Duration);
+            await player!.DriveAsync(target, newstate.IsPlaying);
         }
         catch (Exception ex)
         {
@@ -1051,57 +731,6 @@
             // SignalR: the player would be left half-configured with nothing logged, which
             // looks exactly like the video "just not loading".
             logger.LogError(ex, "Client: Failed to apply received state.");
-        }
-        finally
-        {
-            // In a finally so a failed interop call cannot leave this client mute
-            // for the rest of the session.
-            suppressSendDepth--;
-        }
-    }
-
-    // Registers the events the driving we are about to do will raise. Any previous
-    // expectation is cleared: the newest application of state is the one that counts.
-    private void BeginSettleSuppression(List<VideoEvents> events)
-    {
-        lock (settleLock)
-        {
-            expectedSettleEvents.Clear();
-            foreach (var e in events)
-                expectedSettleEvents.Add(e);
-            settleDeadline = DateTimeOffset.UtcNow.AddSeconds(SETTLE_TIMEOUT_SECONDS);
-        }
-    }
-
-    private bool SettleSuppressionActive()
-    {
-        lock (settleLock)
-        {
-            if (expectedSettleEvents.Count == 0)
-                return false;
-            if (DateTimeOffset.UtcNow < settleDeadline)
-                return true;
-
-            logger.LogWarning("Client: Still waiting on {Events} after {Timeout}s - releasing send suppression.",
-                string.Join(", ", expectedSettleEvents), SETTLE_TIMEOUT_SECONDS);
-            expectedSettleEvents.Clear();
-            return false;
-        }
-    }
-
-    private bool ConsumeExpectedSettleEvent(VideoEvents eventName)
-    {
-        lock (settleLock)
-        {
-            if (expectedSettleEvents.Count == 0)
-                return false;
-            if (DateTimeOffset.UtcNow >= settleDeadline)
-            {
-                expectedSettleEvents.Clear();
-                return false;
-            }
-
-            return expectedSettleEvents.Remove(eventName);
         }
     }
 
@@ -1113,12 +742,6 @@
 
     private void ScheduleSeekSend()
     {
-        // Dropped rather than delayed while suppression is active: a suppressed Seeking
-        // is the applied remote state moving our player, and a send merely postponed to
-        // after suppression lifts would still echo that seek back.
-        if (suppressSendDepth > 0 || SettleSuppressionActive())
-            return;
-
         seekSendDebounce?.Cancel();
         var cts = new CancellationTokenSource();
         seekSendDebounce = cts;
@@ -1153,11 +776,8 @@
         }
     }
 
-    private async Task SendState(bool force = false)
+    private async Task SendState()
     {
-        if (!force && (suppressSendDepth > 0 || SettleSuppressionActive()))
-            return;
-
         var newstate = GetStateDto();
         logger.LogInformation($"Client: Sending state. {newstate.Source?.Split('/')?.LastOrDefault()} " +
                               $" {newstate.IsPlaying} {newstate.VideoTimestamp}");
@@ -1168,58 +788,36 @@
         }
     }
 
+    // The browser refused to play without a tap, and has now had one. It is already running;
+    // this fetches where the others are.
+    private void OnJoinRequested() => _ = InvokeAsync(RejoinAsync);
+
     // EventFired is an Action, so the component cannot await us. Start the async part
     // separately rather than making this async void, where a failed send would go
     // unobserved and tear down the circuit.
-    private void OnEvent(VideoEventData videoData) => _ = HandleVideoEvent(videoData);
+    private void OnPlayerEvent(PlayerEvent e) => _ = HandlePlayerEvent(e);
 
-    private async Task HandleVideoEvent(VideoEventData videoData)
+    private async Task HandlePlayerEvent(PlayerEvent e)
     {
-        var wasPaused = videoState.Paused;
-        videoState = videoData.State;
+        logger.LogInformation("Client: OnEvent: {Event} {Position}", e.Type, e.Time);
+        playerState = e;
 
-        // The paused flag feeds the .is-paused class on the frame. Events do not
-        // repaint on their own (StateHasChanged below stays commented out for good
-        // reason), so without this nudge the class only catches up on the next
-        // unrelated render. Only on a flip - TimeUpdate arrives constantly.
-        if (videoState.Paused != wasPaused)
-            await InvokeAsync(StateHasChanged);
-
-        if (videoData.EventName == VideoEvents.LoadedMetadata)
+        switch (e.Type)
         {
-            // There is only one <video> element, so any LoadedMetadata means whatever
-            // reload is in flight is now ready - release everyone waiting on it.
-            foreach (var waiter in pendingVideoReadyWaiters.ToArray())
-                waiter.TrySetResult(true);
-        }
-
-        // The tail of something we drove ourselves (remote update, source switch, skip
-        // button): the event confirms the player has settled, it is not a user action.
-        if (ConsumeExpectedSettleEvent(videoData.EventName))
-        {
-            logger.LogInformation("Client: OnEvent: {Event} settles our own driving at {Position}.",
-                videoData.EventName, videoState.CurrentTime);
-            return;
-        }
-
-        switch (videoData.EventName)
-        {
-            case VideoEvents.Seeking:
-                logger.LogInformation($"Client: OnEvent: {videoData.EventName} {videoState.CurrentTime}");
+            case "seeking":
                 ScheduleSeekSend();
                 break;
 
-            case VideoEvents.Playing when pendingSeekSend:
-                // Playback resuming mid-scrub; the debounced send already covers it.
+            case "playing" when pendingSeekSend:
+                // Playback resuming after a seek; the debounced send already covers it.
                 break;
 
-            case VideoEvents.Play:
-            case VideoEvents.Playing:
-            case VideoEvents.Pause:
+            case "play":
+            case "playing":
+            case "pause":
                 // Carries the full, freshest state - anything the seek debounce was
                 // still holding back is superseded by this send.
                 CancelPendingSeekSend();
-                logger.LogInformation($"Client: OnEvent: {videoData.EventName} {videoState.CurrentTime}");
                 try
                 {
                     await SendState();
@@ -1230,7 +828,6 @@
                 }
                 break;
         }
-        @* StateHasChanged(); *@
     }
 
     public async ValueTask DisposeAsync()

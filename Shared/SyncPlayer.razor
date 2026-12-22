@@ -1,0 +1,175 @@
+@using VideoHome.Data
+@implements IAsyncDisposable
+@inject IJSRuntime JS
+
+@* The markup is static as far as Blazor is concerned: player.js switches classes on the root
+   and fills the caption line and menu, so nothing here waits for a round trip to the server. *@
+<div class="player is-paused" @ref="root" tabindex="-1" role="region" aria-label="Video player">
+    <video class="player-video" playsinline webkit-playsinline="true" preload="metadata">
+        @foreach (var (label, path) in Captions)
+        {
+            <track @key="path" kind="subtitles" label="@label" srclang="@(label == "Vietnamese" ? "vi" : "en")" src="@path" />
+        }
+    </video>
+
+    <div class="player-cues" aria-hidden="true"></div>
+    <div class="player-title">@Title</div>
+    <div class="player-spinner" aria-hidden="true"></div>
+
+    <button type="button" class="player-sound" data-act="unmute">
+        <i class="fa-solid fa-volume-xmark" aria-hidden="true"></i> Tap for sound
+    </button>
+    <p class="player-error" role="alert">
+        <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> This video could not be loaded.
+    </p>
+
+    <div class="player-center">
+        <button type="button" class="player-round" data-act="back" aria-label="Back 10 seconds">
+            <i class="fa-solid fa-rotate-left" aria-hidden="true"></i><span>10</span>
+        </button>
+        <button type="button" class="player-big" data-act="toggle" aria-label="Play or pause">
+            <i class="fa-solid fa-play when-paused" aria-hidden="true"></i>
+            <i class="fa-solid fa-pause when-playing" aria-hidden="true"></i>
+            <span class="player-join">Tap to join</span>
+        </button>
+        <button type="button" class="player-round" data-act="forward" aria-label="Forward 10 seconds">
+            <i class="fa-solid fa-rotate-right" aria-hidden="true"></i><span>10</span>
+        </button>
+    </div>
+
+    <div class="player-bar">
+        <div class="player-seek" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0">
+            <div class="player-rail">
+                <div class="player-buffered"></div>
+                <div class="player-played"></div>
+            </div>
+            <div class="player-thumb"></div>
+            <div class="player-tip"></div>
+        </div>
+
+        <div class="player-row">
+            <button type="button" class="player-btn on-desk" data-act="toggle" title="Play / pause (space)" aria-label="Play or pause">
+                <i class="fa-solid fa-play when-paused" aria-hidden="true"></i>
+                <i class="fa-solid fa-pause when-playing" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="player-btn player-skip on-desk" data-act="back" title="Back 10s (←)" aria-label="Back 10 seconds">
+                <i class="fa-solid fa-rotate-left" aria-hidden="true"></i><span>10</span>
+            </button>
+            <button type="button" class="player-btn player-skip on-desk" data-act="forward" title="Forward 10s (→)" aria-label="Forward 10 seconds">
+                <i class="fa-solid fa-rotate-right" aria-hidden="true"></i><span>10</span>
+            </button>
+            <div class="player-volume">
+                <button type="button" class="player-btn" data-act="mute" title="Mute (m)" aria-label="Mute or unmute">
+                    <i class="fa-solid fa-volume-high when-loud" aria-hidden="true"></i>
+                    <i class="fa-solid fa-volume-xmark when-muted" aria-hidden="true"></i>
+                </button>
+                <input type="range" class="player-level" min="0" max="1" step="0.05" aria-label="Volume" />
+            </div>
+            <div class="player-time"><span class="player-now">0:00</span><span class="player-total">0:00</span></div>
+
+            <div class="player-captions">
+                <button type="button" class="player-btn" data-act="captions" title="Subtitles (c)" aria-label="Subtitles" aria-haspopup="menu">
+                    <i class="fa-solid fa-closed-captioning" aria-hidden="true"></i>
+                </button>
+                <div class="player-menu" role="menu"></div>
+            </div>
+            <button type="button" class="player-btn player-pip" data-act="pip" title="Picture in picture" aria-label="Picture in picture">
+                <i class="fa-solid fa-window-restore" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="player-btn" data-act="fullscreen" title="Full screen (f)" aria-label="Full screen">
+                <i class="fa-solid fa-expand when-windowed" aria-hidden="true"></i>
+                <i class="fa-solid fa-compress when-full" aria-hidden="true"></i>
+            </button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter] public string? Title { get; set; }
+
+    // Label and path of each subtitle track.
+    [Parameter] public IReadOnlyList<(string Label, string Path)> Captions { get; set; } = [];
+
+    // Plain delegates rather than EventCallbacks: those re-render the page on every event.
+    [Parameter] public Action<PlayerEvent>? EventFired { get; set; }
+
+    // The browser refused to start playback on its own and the viewer has now tapped play.
+    [Parameter] public Action? JoinRequested { get; set; }
+
+    private readonly string id = Guid.NewGuid().ToString("N");
+    private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private ElementReference root;
+    private DotNetObjectReference<SyncPlayer>? self;
+
+    // Completes once the element can be driven.
+    public Task Ready => ready.Task;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+
+        self = DotNetObjectReference.Create(this);
+        try
+        {
+            await JS.InvokeVoidAsync("videoHome.player.init", id, root, self);
+            ready.TrySetResult();
+        }
+        catch (Exception ex)
+        {
+            ready.TrySetException(ex);
+        }
+    }
+
+    // Calls and events cross on the network. These two numbers let each side recognise what
+    // the other sent before it knew better: an event about the previous source, or a command
+    // from before the viewer's latest click.
+    private int load;
+    private int reportsSeen;
+
+    // Both return at once. A position given before the source has loaded is kept, and
+    // brought up to date, by the browser.
+    public ValueTask LoadAsync(string source)
+    {
+        reportsSeen = 0;
+        return JS.InvokeVoidAsync("videoHome.player.load", id, source, ++load);
+    }
+
+    public ValueTask DriveAsync(double time, bool playing) =>
+        JS.InvokeVoidAsync("videoHome.player.drive", id, time, playing, reportsSeen);
+
+    public async ValueTask<PlayerState> GetStateAsync()
+    {
+        var state = await JS.InvokeAsync<PlayerState>("videoHome.player.state", id);
+        if (state.Load == load)
+            reportsSeen = state.Reports;
+        return state;
+    }
+
+    [JSInvokable]
+    public void OnPlayerEvent(PlayerEvent e)
+    {
+        if (e.Load != load)
+            return;
+
+        reportsSeen = e.Reports;
+        EventFired?.Invoke(e);
+    }
+
+    [JSInvokable]
+    public void OnJoin() => JoinRequested?.Invoke();
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("videoHome.player.dispose", id);
+        }
+        catch (Exception)
+        {
+            // The browser is already gone, and the player with it.
+        }
+
+        self?.Dispose();
+    }
+}

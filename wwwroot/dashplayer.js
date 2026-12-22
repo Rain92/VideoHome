@@ -3,7 +3,7 @@
 // YouTube publishes nothing above 360p as a single file, so HD arrives as separate video and
 // audio tracks. The server describes them as a DASH manifest; dash.js feeds both into the one
 // <video> element through Media Source Extensions. That keeps the element - and therefore the
-// existing sync, the native controls and the ambient backlight - exactly as it was: seeking
+// existing sync, the player controls and the ambient backlight - exactly as it was: seeking
 // is still video.currentTime, and the media still comes from this origin, so drawing a frame
 // into the ambient canvas does not taint it.
 //

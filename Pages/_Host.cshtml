@@ -39,12 +39,12 @@
     @* dash.js first: dashplayer.js only touches it from inside a call, but a YouTube source
        restored from persisted state is attached very early on. *@
     <script src="dash.all.min.js" asp-append-version="true"></script>
-    @* No defer on either: window.videoHome must exist before the circuit starts, since
-       SyncVideo reads the ambient setting while it initialises. Both files merge into that
+    @* No defer on any of them: window.videoHome must exist before the circuit starts, since
+       SyncVideo reads the ambient setting while it initialises. The files all merge into that
        one object rather than assigning it, so the order between them does not matter. *@
     <script src="ambient.js" asp-append-version="true"></script>
     <script src="dashplayer.js" asp-append-version="true"></script>
-    <script src="playeridle.js" asp-append-version="true"></script>
+    <script src="player.js" asp-append-version="true"></script>
     <script src="_framework/blazor.server.js"></script>
     <script src="https://code.iconify.design/3/3.1.0/iconify.min.js"></script>
 
