@@ -330,7 +330,11 @@
         return null;
     }
 
-    private static readonly List<(string, string)> LangMap = [("English", ".vtt"), ("English", ".en.vtt"), ("Vietnamese", ".vn.vtt"), ("Vietnamese", ".vi.vtt")];
+    private static readonly List<(string, string)> LangMap = [("English", ""), ("English", ".en"), ("Vietnamese", ".vn"), ("Vietnamese", ".vi")];
+
+    // In order of preference: a .vtt next to a .srt of the same name is usually the same
+    // subtitles with the timing corrected.
+    private static readonly string[] CaptionFormats = [".vtt", ".srt"];
 
     // The page can be handed a state before the player's first render has completed. Waiting
     // means it is applied then, instead of being dropped.
@@ -358,12 +362,18 @@
     private List<(string, string)> GetCaptions(string videoPath)
     {
         List<(string, string)> ret = new();
-        foreach (var (lang, ending) in LangMap)
+        foreach (var (lang, suffix) in LangMap)
         {
-            var subpath = Path.ChangeExtension(videoPath, ending);
-            var realpath = subpath.Replace(Configuration.GetSection("VideoMapping")["MapTo"], Configuration.GetSection("VideoMapping")["VideoPath"]);
-            if (File.Exists(realpath))
-                ret.Add((lang, subpath));
+            foreach (var format in CaptionFormats)
+            {
+                var subpath = Path.ChangeExtension(videoPath, suffix + format);
+                var realpath = subpath.Replace(Configuration.GetSection("VideoMapping")["MapTo"], Configuration.GetSection("VideoMapping")["VideoPath"]);
+                if (File.Exists(realpath))
+                {
+                    ret.Add((lang, subpath));
+                    break;
+                }
+            }
         }
 
         return ret;

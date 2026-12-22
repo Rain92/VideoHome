@@ -151,9 +151,27 @@ app.UseWhen(
             await next();
         });
 
+        var library = new PhysicalFileProvider(builder.Configuration.GetSection("VideoMapping")["VideoPath"]!);
+
+        // Browsers only read WebVTT, so a .srt goes out converted, under its own name.
+        branch.Use(async (context, next) =>
+        {
+            if (context.Request.Path.StartsWithSegments(videoRequestPath, out var file)
+                && file.Value!.EndsWith(".srt", StringComparison.OrdinalIgnoreCase)
+                && library.GetFileInfo(file.Value) is { Exists: true, PhysicalPath: { } path })
+            {
+                var srt = await File.ReadAllBytesAsync(path, context.RequestAborted);
+                context.Response.ContentType = "text/vtt; charset=utf-8";
+                await context.Response.WriteAsync(SrtConverter.ToVtt(srt), context.RequestAborted);
+                return;
+            }
+
+            await next();
+        });
+
         branch.UseStaticFiles(new StaticFileOptions
         {
-            FileProvider = new PhysicalFileProvider(builder.Configuration.GetSection("VideoMapping")["VideoPath"]!),
+            FileProvider = library,
             RequestPath = new PathString(videoRequestPath),
             ContentTypeProvider = extensionProvider
         });
