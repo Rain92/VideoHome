@@ -137,9 +137,39 @@
     border-radius: var(--radius-md);
     transition: background 140ms var(--ease);
 }
-.history-row:hover {
-    background: #ffffff06;
+.history-row.is-available { cursor: pointer; }
+.history-row.is-available:hover {
+    background: #ffffff0a;
 }
+
+/* The film's file is gone. Still part of the record, but not something to click. */
+.history-row.is-gone .history-row-title { color: var(--ink-3); }
+.history-row.is-gone .history-row-icon,
+.history-row.is-gone .history-track { opacity: 0.45; }
+
+.history-resume {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex: none;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: inherit;
+    white-space: nowrap;
+    transition: background 140ms var(--ease), color 140ms var(--ease);
+}
+.history-resume i { font-size: 0.6875rem; }
+.history-row.is-available:hover .history-resume {
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+.history-resume:disabled { cursor: progress; }
 
 .history-row-head {
     display: flex;
@@ -178,12 +208,9 @@
 }
 
 /* ---------- The bar ---------- */
-/* Padding rather than a taller bar: the hit area clears the ~24px minimum while the
-   mark itself stays thin. */
 .history-bar {
     padding: 0.5rem 0;
     margin-left: 1.6rem;
-    cursor: default;
 }
 
 .history-track {
@@ -204,7 +231,7 @@
     transition: filter 140ms var(--ease), box-shadow 140ms var(--ease);
 }
 
-.history-bar:hover .history-fill {
+.history-row.is-available:hover .history-fill {
     filter: brightness(1.12);
     box-shadow: 0 0 16px -2px var(--accent);
 }
@@ -267,4 +294,8 @@
 
     /* margin-left:auto is kept so the times stay right-aligned into a column. */
     .history-row-head { flex-wrap: wrap; }
+
+    /* On a line of its own, in the same place for every film. */
+    .history-resume { order: 1; }
+    .is-available .history-row-head::after { content: ""; flex-basis: 100%; }
 }

@@ -17,7 +17,7 @@ public sealed class WatchHistoryEntry
     public DateOnly Day { get; set; }
     public string Title { get; set; } = "";
 
-    // Kept for the row's icon - a /youtube/ path gets a different one than a file.
+    // What to play when the row is clicked, and which icon it gets.
     public string? Source { get; set; }
 
     public double FromSeconds { get; set; }

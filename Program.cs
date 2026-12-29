@@ -83,6 +83,7 @@ services.AddBootstrapBlazor(options =>
         options.ToastDelay = 4000;
     });
 services.AddSingleton<VideoStateProvider>();
+services.AddSingleton<VideoLibrary>();
 // YoutubeStreamService fetches byte ranges from googlevideo directly, so it needs a pooled
 // client rather than one HttpClient per request.
 services.AddHttpClient();

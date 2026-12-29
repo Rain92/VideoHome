@@ -22,10 +22,9 @@ public sealed class VideoStatePersistenceService : BackgroundService
     private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
 
     private readonly VideoStateProvider _provider;
+    private readonly VideoLibrary _library;
     private readonly ILogger<VideoStatePersistenceService> _logger;
     private readonly string _filePath;
-    private readonly string _videoPath;
-    private readonly string _mapTo;
     private readonly TimeSpan _interval;
 
     // What the file already holds, so an unchanged state is not rewritten every tick.
@@ -33,11 +32,13 @@ public sealed class VideoStatePersistenceService : BackgroundService
 
     public VideoStatePersistenceService(
         VideoStateProvider provider,
+        VideoLibrary library,
         IConfiguration config,
         IWebHostEnvironment env,
         ILogger<VideoStatePersistenceService> logger)
     {
         _provider = provider;
+        _library = library;
         _logger = logger;
 
         var configured = config.GetSection("VideoState")["FilePath"];
@@ -61,8 +62,6 @@ public sealed class VideoStatePersistenceService : BackgroundService
             _filePath = configured;
         }
 
-        _videoPath = config.GetSection("VideoMapping")["VideoPath"] ?? "";
-        _mapTo = config.GetSection("VideoMapping")["MapTo"] ?? "";
         _interval = TimeSpan.FromSeconds(
             Math.Max(1, config.GetSection("VideoState").GetValue("SaveIntervalSeconds", 2)));
     }
@@ -112,7 +111,7 @@ public sealed class VideoStatePersistenceService : BackgroundService
             // failure non-destructive: a boot while the library is missing, or a bogus
             // Source pushed by anything that can reach the hub, leaves the last good record
             // on disk instead of erasing it.
-            if (!IsRestorable(state.Source))
+            if (!_library.IsAvailable(state.Source))
                 return;
 
             // Nobody is connected, so nothing is advancing. Freezing here keeps the record
@@ -181,7 +180,7 @@ public sealed class VideoStatePersistenceService : BackgroundService
             // would be watching alone, which defeats the point of the app.
             var restored = new VideoStateDto { IsPlaying = false, Source = null, VideoTimestamp = 0 };
 
-            if (IsRestorable(saved.Source))
+            if (_library.IsAvailable(saved.Source))
             {
                 restored.Source = saved.Source;
                 restored.Title = saved.Title;
@@ -192,7 +191,7 @@ public sealed class VideoStatePersistenceService : BackgroundService
                 var paths = saved.CaptionsPath ?? new();
                 for (var i = 0; i < Math.Min(langs.Count, paths.Count); i++)
                 {
-                    if (TryMapToPhysical(paths[i], out var caption) && File.Exists(caption))
+                    if (_library.FileExists(paths[i]))
                     {
                         restored.CaptionsLang.Add(langs[i]);
                         restored.CaptionsPath.Add(paths[i]);
@@ -228,57 +227,5 @@ public sealed class VideoStatePersistenceService : BackgroundService
             // A corrupt, truncated or hand-edited file must never stop the app from starting.
             _logger.LogError(e, "Could not read persisted video state from {Path}; starting empty.", _filePath);
         }
-    }
-
-    // What we are willing to write down and hand back after a restart. A YouTube source is
-    // our own /youtube/{id} proxy path, which stays valid indefinitely because the stream
-    // behind it is resolved fresh on request - unlike the signed googlevideo URL the app
-    // used to broadcast, which expires within hours and could never be restored.
-    private bool IsRestorable(string? source) =>
-        IsYoutubeSource(source) || (TryMapToPhysical(source, out var physical) && File.Exists(physical));
-
-    private static bool IsYoutubeSource(string? source) =>
-        source is not null && source.StartsWith("/youtube/", StringComparison.Ordinal);
-
-    // Reverse of the VideoMapping the file tree applies. Deliberately not the string
-    // Replace used for captions in SyncVideo.razor: that one is unanchored and rewrites
-    // every occurrence, so a file or folder named after the mount point comes back with
-    // the library root spliced into the middle of the path.
-    private bool TryMapToPhysical(string? webPath, out string physical)
-    {
-        physical = "";
-
-        if (string.IsNullOrWhiteSpace(webPath))
-            return false;
-
-        // Remote sources (a resolved YouTube stream) cannot be restored: only the signed,
-        // expiring URL was ever stored, never the video it came from. Tested by prefix
-        // rather than with Uri.TryCreate, which happily parses a Linux path as a file: URI.
-        if (webPath.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            webPath.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        if (string.IsNullOrEmpty(_mapTo) || string.IsNullOrEmpty(_videoPath))
-            return false;
-
-        if (!webPath.StartsWith(_mapTo, StringComparison.Ordinal))
-            return false;
-
-        // Anchored on a path segment, so a "/videos-elsewhere/..." path cannot ride in on
-        // a "/video" mount point.
-        var rest = webPath.Substring(_mapTo.Length);
-        if (rest.Length > 0 && rest[0] != '/')
-            return false;
-
-        var root = Path.GetFullPath(_videoPath).TrimEnd(Path.DirectorySeparatorChar);
-        var candidate = Path.GetFullPath(Path.Combine(root, rest.TrimStart('/')));
-
-        // Keeps a garbage or hand-edited Source from turning File.Exists into a probe for
-        // arbitrary paths outside the library.
-        if (!candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-            return false;
-
-        physical = candidate;
-        return true;
     }
 }

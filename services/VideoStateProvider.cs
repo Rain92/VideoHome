@@ -160,6 +160,21 @@ public class VideoStateProvider
         }
     }
 
+    // Puts on a film from outside the watch page. No client is behind it, so there is nothing
+    // to compare it with: it always counts. The author is a name no connection can have, so
+    // a report about the previous film that is still on its way is turned down as outdated.
+    public VideoStateDto Show(VideoStateDto state)
+    {
+        lock (_stateLock)
+        {
+            state.Author = "server";
+            state.RecievedTime = DateTimeOffset.UtcNow;
+            state.Version = ++_version;
+            CurrentVideoState = state;
+            return state;
+        }
+    }
+
     public bool UpdateVideoState(VideoStateDto newstate)
     {
         lock (_stateLock)

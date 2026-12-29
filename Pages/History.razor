@@ -1,9 +1,18 @@
 @page "/history"
 @attribute [Authorize]
 @using System.Globalization
+@using Microsoft.AspNetCore.SignalR
+@using VideoHome.Server.Hubs
 @using VideoHome.Services
 @* Not named "History": a member cannot share the name of its enclosing component. *@
 @inject WatchHistoryService WatchHistory
+@inject VideoStateProvider Session
+@inject IHubContext<SyncVideoHub> Hub
+@inject VideoLibrary Library
+@inject YoutubeStreamService Youtube
+@inject ILogger<History> Logger
+@inject NavigationManager Navigation
+@inject ToastService ToastService
 
 <PageTitle>VideoHome · History</PageTitle>
 
@@ -59,17 +68,26 @@
                     @foreach (var entry in day.Entries)
                     {
                         var scale = ScaleFor(entry, day);
-                        <li class="history-row" @key="entry.Title">
+                        var available = Library.IsAvailable(entry.Source);
+                        <li class="history-row @(available ? "is-available" : "is-gone")" @key="entry.Title" title="@Tooltip(entry)"
+                            @onclick="() => available ? Resume(entry) : Task.CompletedTask">
                             <div class="history-row-head">
                                 <i class="history-row-icon @(IsYoutube(entry) ? "fa-brands fa-youtube is-youtube" : "fa-solid fa-film is-local")"
                                    aria-hidden="true"></i>
-                                <span class="history-row-title" title="@entry.Title">@entry.Title</span>
+                                <span class="history-row-title">@entry.Title</span>
                                 <span class="history-row-span">@Clock(entry.FromSeconds) – @Clock(entry.ToSeconds)</span>
+                                @if (available)
+                                {
+                                    @* No handler of its own: the click, or Enter, reaches the row. *@
+                                    <button type="button" class="history-resume" disabled="@opening"
+                                            aria-label="@ResumeLabel(entry): @entry.Title">
+                                        <i class="fa-solid @(IsFinished(entry) ? "fa-rotate-left" : "fa-play")" aria-hidden="true"></i>
+                                        @ResumeLabel(entry)
+                                    </button>
+                                }
                             </div>
 
-                            @* Padded wrapper, so the hover target is comfortably bigger
-                               than the 10px bar it contains. *@
-                            <div class="history-bar" title="@Tooltip(entry)">
+                            <div class="history-bar">
                                 <div class="history-track">
                                     <div class="history-fill"
                                          style="left: @Pct(entry.FromSeconds / scale * 100); width: @Pct(BarWidth(entry, scale));">
@@ -90,6 +108,11 @@
                                 {
                                     <span class="history-dot" aria-hidden="true">·</span>
                                     <span>total length unknown</span>
+                                }
+                                @if (!available)
+                                {
+                                    <span class="history-dot" aria-hidden="true">·</span>
+                                    <span>no longer available</span>
                                 }
                             </p>
                         </li>
@@ -132,8 +155,78 @@
         distinctTitles = entries.Select(e => e.Title).Distinct(StringComparer.Ordinal).Count();
     }
 
-    private static bool IsYoutube(WatchHistoryEntry entry) =>
-        entry.Source?.StartsWith("/youtube/", StringComparison.Ordinal) == true;
+    private bool opening;
+
+    // Switches the film for everyone, paused at that spot - the same as picking one on the
+    // watch page, which is where this ends up.
+    private async Task Resume(WatchHistoryEntry entry)
+    {
+        if (opening)
+            return;
+
+        // The page may have been open for a while.
+        if (!Library.IsAvailable(entry.Source))
+        {
+            await ToastService.Error("History", "That film is no longer available.");
+            return;
+        }
+
+        opening = true;
+        var source = entry.Source!;
+        if (IsYoutube(entry))
+        {
+            // Asked now, while the others can still keep what they are watching.
+            var id = source.Split('/')[2];
+            if (!await YoutubeAnswers(id))
+            {
+                opening = false;
+                await ToastService.Error("Youtube", "Could not load that video - try again in a moment.");
+                return;
+            }
+
+            source = $"/youtube/{id}/manifest.mpd";
+        }
+
+        var captions = Library.FindCaptions(source);
+        var state = Session.Show(new VideoStateDto
+        {
+            Source = source,
+            Title = entry.Title,
+            CaptionsLang = captions.Select(c => c.Label).ToList(),
+            CaptionsPath = captions.Select(c => c.Path).ToList(),
+            VideoTimestamp = IsFinished(entry) ? 0 : entry.ToSeconds,
+            Duration = entry.DurationSeconds,
+            IsPlaying = false
+        });
+
+        // Whatever was running until now ends here.
+        WatchHistory.Observe(state);
+
+        await Hub.Clients.All.SendAsync("ReceiveState", state);
+        Navigation.NavigateTo("");
+    }
+
+    private async Task<bool> YoutubeAnswers(string id)
+    {
+        try
+        {
+            return await Youtube.ResolveDashAsync(id, CancellationToken.None) is not null;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning("Could not load youtube video {VideoId}: {Error}", id, ex.Message);
+            return false;
+        }
+    }
+
+    // Only the credits are left, and nobody wants to resume those.
+    private static bool IsFinished(WatchHistoryEntry entry) =>
+        entry.DurationSeconds > 0 && entry.ToSeconds >= entry.DurationSeconds * 0.97;
+
+    private static string ResumeLabel(WatchHistoryEntry entry) =>
+        IsFinished(entry) ? "Watch again" : $"Resume at {Clock(entry.ToSeconds)}";
+
+    private static bool IsYoutube(WatchHistoryEntry entry) => VideoLibrary.IsYoutube(entry.Source);
 
     // The film's own length where we know it, so the bar reads as a portion of the
     // whole; otherwise the day's furthest point.
