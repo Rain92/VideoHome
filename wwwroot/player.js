@@ -242,6 +242,7 @@
             this.mutedByViewer = muted;
             this.video.muted = muted;
             if (!muted && this.video.volume === 0) this.video.volume = 0.5;
+            this.paint();
         }
 
         // Muted by us to be allowed to start, not by the viewer.
@@ -289,15 +290,14 @@
             this.on(v, 'waiting', () => this.flag('is-buffering', true));
             this.on(v, 'playing canplay seeked pause', () => this.flag('is-buffering', this.loading));
             this.on(v, 'play pause', () => {
-                this.flag('is-paused', v.paused);
+                this.paint();
                 this.wake();
             });
             this.on(v, 'timeupdate durationchange progress seeking', () => this.paint());
             this.on(v, 'volumechange', () => {
-                this.paintVolume();
+                this.paint();
                 store.set('volume', v.volume);
             });
-            this.paintVolume();
         }
 
         initControls() {
@@ -416,7 +416,16 @@
             this.flag('is-idle', true);
         }
 
+        // Everything on display, read from the element. Events only say when to look: setting a
+        // new source makes the browser drop the ones it has not delivered yet, so the "pause"
+        // and "volumechange" of a film change never arrive.
         paint() {
+            this.flag('is-paused', this.video.paused);
+            this.paintVolume();
+            this.paintPosition();
+        }
+
+        paintPosition() {
             const v = this.video, d = this.duration, bar = this.$('seek');
             const now = this.drag !== null ? this.drag * d : v.currentTime;
             let buffered = 0;
